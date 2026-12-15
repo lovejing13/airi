@@ -1,7 +1,7 @@
 import type { ChatSlicesPart, Recipe, ToolContent } from '@proj-airi/core-agent'
-import type { Tool } from '@xsai/shared-chat'
+import type { ExecutableTool, JSONSchema7 } from '@xsai/text'
 
-import { rawTool } from '@xsai/tool'
+import { tool } from '@xsai/text'
 import { nanoid } from 'nanoid'
 import { array, description, literal, minLength, object, parseJson, pipe, safeParse, strictObject, string, union } from 'valibot'
 import { toJsonSchema } from 'xsschema'
@@ -60,19 +60,20 @@ export const showPartContent: ToolContent = { kind: 'part', contentOf: partOf }
  * model when to show its parts, and the example of each card shows the model the shape of its data. `onShown` gets each
  * part that the reply shows, so the model can send it events before the reply is stored.
  */
-export async function createShowPartTool(recipes: readonly Recipe[], onShown: (partId: string, kind: string) => void): Promise<Tool[]> {
+export async function createShowPartTool(recipes: readonly Recipe[], onShown: (partId: string, kind: string) => void): Promise<ExecutableTool[]> {
   const cards = recipes.flatMap(recipe => (recipe.cards ?? []).map(card => ({ recipe, card, kind: recipeCardKind(recipe.id, card.name) })))
   if (cards.length === 0)
     return []
   return [
-    rawTool({
+    tool({
       name: SHOW_PART_TOOL_NAME,
       description: [
         'Shows a part in your reply, drawn by a card of a recipe. Use it when the steps of a recipe say to show something. The card draws the data, so the owner sees it instead of text.',
         'The cards, with an example of their data:',
         ...cards.map(({ recipe, card, kind }) => `- ${kind} (recipe "${recipe.name}", card "${card.name}"): ${JSON.stringify(card.example.data)}`),
       ].join('\n'),
-      parameters: await toJsonSchema(showPartParameters),
+      inputSchema: await toJsonSchema(showPartParameters) as JSONSchema7,
+      strict: true,
       execute: async (rawInput) => {
         const parsed = safeParse(showPartParameters, rawInput)
         if (!parsed.success)
