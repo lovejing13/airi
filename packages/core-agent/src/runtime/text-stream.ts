@@ -1,46 +1,19 @@
 import type { GenerationRequest } from '@proj-airi/provider-inference'
-import type { LanguageModel, LanguageModelOptions, Message, StepEndDoneEvent, StepResult, TextEvent, Tool, Usage } from '@xsai/text'
+import type { LanguageModelOptions, Message, StepEndDoneEvent, StepResult, TextEvent, Tool, Usage } from '@xsai/text'
 
 import type { AssistantTurn, Conversation } from '../messages/types'
 import type { StreamEvent, StreamOptions } from '../types/llm'
 import type { ResolvedStep } from './request-context'
 
 import { hasToolCall, not, streamText } from '@xsai/text'
-import { chat } from '@xsai/text-chat'
-import { responses } from '@xsai/text-responses'
 
 import { measureContextBudget, resolveContextBudgetLimits } from '../messages/context-budget'
 import { conversationToV1Messages, toResponsesProjectedRequest } from '../messages/v1-messages'
 import { DecisionStepLimitReached } from './decision-budget'
 import { createGeneration } from './generation'
-import { createContinuationScope, mergeRequestHeaders, supportsContentArray, supportsTools } from './request-context'
+import { createContinuationScope, supportsContentArray, supportsTools } from './request-context'
 import { RequestSwitch } from './request-switch'
 import { createAiriStreamEventMapper } from './xsai-events'
-
-function hasHeaderOverrides(configured: Record<string, string> | undefined, overrides: Record<string, string> | undefined): boolean {
-  if (!overrides)
-    return false
-  const entries = Object.entries(overrides)
-  if (entries.length === 0)
-    return false
-  const existing = new Headers(configured)
-  return entries.some(([name, value]) => existing.get(name) !== value)
-}
-
-function resolveModelWithHeaders(request: GenerationRequest, overrides: Record<string, string> | undefined): LanguageModel {
-  if (!hasHeaderOverrides(request.config.headers, overrides))
-    return request.model
-
-  const headers = mergeRequestHeaders(request.config.headers, overrides)
-  const hasAuthorizationHeader = Object.keys(headers).some(name => name.toLowerCase() === 'authorization')
-  const httpOptions = {
-    ...(hasAuthorizationHeader ? {} : { apiKey: request.config.apiKey }),
-    baseURL: request.config.baseURL,
-    headers,
-    model: request.config.model,
-  }
-  return request.protocol === 'responses' ? responses(httpOptions) : chat(httpOptions)
-}
 
 function buildProviderOptions(request: GenerationRequest, webSearch: boolean): LanguageModelOptions['providerOptions'] {
   if (request.protocol === 'responses') {
@@ -138,11 +111,11 @@ export function streamTextProtocol(input: {
   const callerToolChoice = (steps: readonly StepResult[]) =>
     steps.length === 0 && !input.options?.generationRoundOffset ? input.options?.toolChoice : undefined
 
-  const initialModel = resolveModelWithHeaders(input.request, input.options?.headers)
   let stepCount = 0
 
-  const stream = streamText(initialModel, {
+  const stream = streamText(input.request.model, {
     input: initialMessages,
+    headers: input.options?.headers,
     signal: input.options?.abortSignal,
     temperature: input.options?.temperature,
     topP: input.options?.topP,
@@ -165,7 +138,7 @@ export function streamTextProtocol(input: {
       const resolveStep = input.options?.resolveStep
       let next: ResolvedStep | undefined
       let stepRequest: GenerationRequest = input.request
-      let stepModel: LanguageModel = initialModel
+      let stepHeaders = input.options?.headers
       let stepTools: Tool[] | undefined = input.tools
       let stepWebSearch = initialWebSearch
       let contentArraySupported = input.supportsContentArray
@@ -185,7 +158,7 @@ export function streamTextProtocol(input: {
           throw new RequestSwitch(next, completed)
         }
         stepRequest = nextRequest
-        stepModel = resolveModelWithHeaders(nextRequest, next.headers)
+        stepHeaders = next.headers
         const toolsSupported = supportsTools(next.model, nextRequest, input.options)
         stepTools = toolsSupported && next.tools?.length ? next.tools : undefined
         stepWebSearch = nextRequest.protocol === 'responses'
@@ -268,7 +241,8 @@ export function streamTextProtocol(input: {
       generation.prepareStep({ model: next?.model ?? stepRequest.config.model, scope: input.scope })
 
       return {
-        model: stepModel,
+        model: stepRequest.model,
+        headers: stepHeaders,
         ...(stepInput !== undefined ? { input: stepInput } : {}),
         tools: stepTools,
         toolChoice: stepToolChoice,
